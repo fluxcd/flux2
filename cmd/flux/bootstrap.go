@@ -222,7 +222,7 @@ func bootstrapValidate() error {
 		return fmt.Errorf("--registry-creds requires --image-pull-secret to be set")
 	}
 
-	if bootstrapArgs.registryCredential != "" && len(strings.Split(bootstrapArgs.registryCredential, ":")) != 2 {
+	if bootstrapArgs.registryCredential != "" && len(strings.SplitN(bootstrapArgs.registryCredential, ":", 2)) != 2 {
 		return fmt.Errorf("invalid --registry-creds format, expected 'user:password'")
 	}
 
@@ -261,10 +261,11 @@ func bootstrapValidate() error {
 func mapTeamSlice(s []string, defaultPermission string) map[string]string {
 	m := make(map[string]string, len(s))
 	for _, v := range s {
-		m[v] = defaultPermission
 		if s := strings.Split(v, ":"); len(s) == 2 {
 			m[s[0]] = s[1]
+			continue
 		}
+		m[v] = defaultPermission
 	}
 
 	return m

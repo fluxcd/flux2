@@ -30,10 +30,12 @@ import (
 	"github.com/spf13/cobra"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -389,63 +391,135 @@ func (c *ClusterMigrator) migrateCRD(ctx context.Context, name string) error {
 }
 
 // migrateCR migrates all CRs for the given CRD to the specified version by patching them.
+// The CRs are listed in metadata-only chunks to keep memory usage bounded on large clusters.
 func (c *ClusterMigrator) migrateCR(ctx context.Context, crd *apiextensionsv1.CustomResourceDefinition, version string) error {
-	list := &unstructured.UnstructuredList{}
-
 	apiVersion := crd.Spec.Group + "/" + version
-	listKind := crd.Spec.Names.ListKind
-
-	list.SetAPIVersion(apiVersion)
-	list.SetKind(listKind)
-
-	err := c.kubeClient.List(ctx, list, client.InNamespace(""))
-	if err != nil {
-		return fmt.Errorf("failed to list resources for CRD %s: %w", crd.Name, err)
+	gvk := schema.GroupVersionKind{
+		Group:   crd.Spec.Group,
+		Version: version,
+		Kind:    crd.Spec.Names.Kind,
 	}
 
-	if len(list.Items) == 0 {
-		return nil
+	// The continue token points at the snapshot taken when the first page was
+	// read. Patching between pages can outlive the etcd compaction window on
+	// large clusters, causing subsequent List calls to return 410 Expired.
+	// Restart from the first page and skip already patched objects, so every
+	// attempt makes progress.
+	patched := make(map[types.NamespacedName]struct{})
+	for {
+		progressed, err := c.migrateCRPages(ctx, gvk, apiVersion, version, patched)
+		if err == nil {
+			return nil
+		}
+		if !apierrors.IsResourceExpired(err) {
+			return fmt.Errorf("failed to migrate resources for CRD %s: %w", crd.Name, err)
+		}
+		if !progressed {
+			return fmt.Errorf("failed to migrate resources for CRD %s: %w", crd.Name, err)
+		}
 	}
+}
 
-	for _, item := range list.Items {
-		patches, err := ssa.PatchMigrateToVersion(&item, apiVersion)
+// migrateCRPages migrates the given resource pages, skipping objects patched in
+// a previous attempt. It reports whether any object was patched before the list
+// expired.
+func (c *ClusterMigrator) migrateCRPages(ctx context.Context, gvk schema.GroupVersionKind,
+	apiVersion, version string, patched map[types.NamespacedName]struct{}) (bool, error) {
+
+	progressed := false
+	continueToken := ""
+	for {
+		// Only metadata is needed to rewrite managedFields, so avoid decoding
+		// the full spec and status of every resource.
+		list := &metav1.PartialObjectMetadataList{}
+		list.SetGroupVersionKind(gvk)
+
+		listOpts := []client.ListOption{
+			client.InNamespace(""),
+			client.Limit(cmdutil.DefaultChunkSize),
+		}
+		if continueToken != "" {
+			listOpts = append(listOpts, client.Continue(continueToken))
+		}
+
+		if err := c.kubeClient.List(ctx, list, listOpts...); err != nil {
+			return progressed, err
+		}
+
+		pageProgressed, err := c.migrateItems(ctx, list.Items, gvk, apiVersion, version, patched)
+		progressed = progressed || pageProgressed
 		if err != nil {
-			return fmt.Errorf("failed to create migration patch for %s/%s/%s: %w",
-				item.GetKind(), item.GetNamespace(), item.GetName(), err)
+			return progressed, err
+		}
+
+		continueToken = list.GetContinue()
+		if continueToken == "" {
+			return progressed, nil
+		}
+	}
+}
+
+// migrateItems patches the given CRs to migrate them to the specified version.
+func (c *ClusterMigrator) migrateItems(ctx context.Context, items []metav1.PartialObjectMetadata,
+	gvk schema.GroupVersionKind, apiVersion, version string, patched map[types.NamespacedName]struct{}) (bool, error) {
+
+	progressed := false
+	for i := range items {
+		item := &items[i]
+		key := types.NamespacedName{Namespace: item.Namespace, Name: item.Name}
+		if _, ok := patched[key]; ok {
+			continue
+		}
+		item.SetGroupVersionKind(gvk)
+
+		// PatchMigrateToVersion only reads the managed fields, so build a
+		// metadata-only object to compute the patch.
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(gvk)
+		obj.SetName(item.Name)
+		obj.SetNamespace(item.Namespace)
+		obj.SetManagedFields(item.GetManagedFields())
+
+		patches, err := ssa.PatchMigrateToVersion(obj, apiVersion)
+		if err != nil {
+			return progressed, fmt.Errorf("failed to create migration patch for %s/%s/%s: %w",
+				gvk.Kind, item.Namespace, item.Name, err)
 		}
 
 		if len(patches) == 0 {
 			// patch the resource with an empty patch to update the version
 			if err := c.kubeClient.Patch(
 				ctx,
-				&item,
+				item,
 				client.RawPatch(client.Merge.Type(), []byte("{}")),
 			); err != nil && !apierrors.IsNotFound(err) {
-				return fmt.Errorf(" %s/%s/%s failed to migrate: %w",
-					item.GetKind(), item.GetNamespace(), item.GetName(), err)
+				return progressed, fmt.Errorf(" %s/%s/%s failed to migrate: %w",
+					gvk.Kind, item.Namespace, item.Name, err)
 			}
 		} else {
 			// patch the resource to migrate the managed fields to the latest apiVersion
 			rawPatch, err := json.Marshal(patches)
 			if err != nil {
-				return fmt.Errorf("failed to marshal migration patch for %s/%s/%s: %w",
-					item.GetKind(), item.GetNamespace(), item.GetName(), err)
+				return progressed, fmt.Errorf("failed to marshal migration patch for %s/%s/%s: %w",
+					gvk.Kind, item.Namespace, item.Name, err)
 			}
 			if err := c.kubeClient.Patch(
 				ctx,
-				&item,
+				item,
 				client.RawPatch(types.JSONPatchType, rawPatch),
 			); err != nil && !apierrors.IsNotFound(err) {
-				return fmt.Errorf(" %s/%s/%s failed to migrate managed fields: %w",
-					item.GetKind(), item.GetNamespace(), item.GetName(), err)
+				return progressed, fmt.Errorf(" %s/%s/%s failed to migrate managed fields: %w",
+					gvk.Kind, item.Namespace, item.Name, err)
 			}
 		}
 
 		logger.Successf("%s/%s/%s migrated to version %s",
-			item.GetKind(), item.GetNamespace(), item.GetName(), version)
+			gvk.Kind, item.Namespace, item.Name, version)
+		patched[key] = struct{}{}
+		progressed = true
 	}
 
-	return nil
+	return progressed, nil
 }
 
 // getStorageVersion retrieves the storage version of a CustomResourceDefinition.
@@ -690,7 +764,7 @@ func (f *FileSystemMigrator) detectFileUpgrades(file string) ([]APIUpgrade, erro
 		}
 		objectIndent := idx
 		apiVersionValuePrefix := strings.TrimSpace(apiVersionLine[idx+len(apiVersionPrefix):])
-		apiVersion := strings.Split(apiVersionValuePrefix, " ")[0]
+		apiVersion, _, _ := strings.Cut(apiVersionValuePrefix, " ")
 		gv, err := schema.ParseGroupVersion(apiVersion)
 		if err != nil {
 			logger.Warningf("%s:%d: %v", file, line+1, err)
@@ -708,7 +782,7 @@ func (f *FileSystemMigrator) detectFileUpgrades(file string) ([]APIUpgrade, erro
 			continue
 		}
 		kindValuePrefix := strings.TrimSpace(kindLine[idx+len(kindPrefix):])
-		kind := strings.Split(kindValuePrefix, " ")[0]
+		kind, _, _ := strings.Cut(kindValuePrefix, " ")
 
 		// Build GroupKind.
 		gk := schema.GroupKind{
