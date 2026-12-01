@@ -18,13 +18,24 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"io/fs"
 	"os"
+	"strconv"
 	"testing"
 	"testing/fstest"
 
 	. "github.com/onsi/gomega"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	cmdutil "k8s.io/kubectl/pkg/cmd/util"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 )
 
 type writeToMemoryFS struct {
@@ -306,4 +317,120 @@ data:
 			g.Expect(string(fileSystem.writtenFiles[file])).To(Equal(tt.expected))
 		})
 	}
+}
+
+// metadataMigrationClient simulates a paginated metadata-only list, including
+// a continue token expiring once while patching the first page.
+type metadataMigrationClient struct {
+	client.Client
+
+	pages      [][]metav1.PartialObjectMetadata
+	expired    bool
+	listCalls  int
+	patched    []string
+	patchTypes []types.PatchType
+}
+
+func (c *metadataMigrationClient) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	var listOpts client.ListOptions
+	listOpts.ApplyOptions(opts)
+
+	if listOpts.Limit != int64(cmdutil.DefaultChunkSize) {
+		return fmt.Errorf("expected list limit %d, got %d", cmdutil.DefaultChunkSize, listOpts.Limit)
+	}
+
+	ml, ok := list.(*metav1.PartialObjectMetadataList)
+	if !ok {
+		return fmt.Errorf("expected PartialObjectMetadataList, got %T", list)
+	}
+
+	page := 0
+	if listOpts.Continue != "" {
+		n, err := strconv.Atoi(listOpts.Continue)
+		if err != nil {
+			return fmt.Errorf("invalid continue token %q: %w", listOpts.Continue, err)
+		}
+		page = n
+	}
+	if page >= len(c.pages) {
+		return fmt.Errorf("page %d out of range", page)
+	}
+
+	// Simulate etcd compaction expiring the first attempt's snapshot.
+	if page == 1 && !c.expired {
+		c.expired = true
+		return apierrors.NewResourceExpired("continue token expired")
+	}
+
+	ml.Items = c.pages[page]
+	for i := range ml.Items {
+		ml.Items[i].SetGroupVersionKind(schema.GroupVersionKind{
+			Group:   kustomizev1.GroupVersion.Group,
+			Version: kustomizev1.GroupVersion.Version,
+			Kind:    kustomizev1.KustomizationKind,
+		})
+	}
+	if page+1 < len(c.pages) {
+		ml.SetContinue(strconv.Itoa(page + 1))
+	}
+	c.listCalls++
+	return nil
+}
+
+func (c *metadataMigrationClient) Patch(_ context.Context, obj client.Object, patch client.Patch, _ ...client.PatchOption) error {
+	if _, ok := obj.(*metav1.PartialObjectMetadata); !ok {
+		return fmt.Errorf("expected PartialObjectMetadata, got %T", obj)
+	}
+	c.patched = append(c.patched, obj.GetName())
+	c.patchTypes = append(c.patchTypes, patch.Type())
+	return nil
+}
+
+func TestClusterMigrator_migrateCR_pagination(t *testing.T) {
+	g := NewWithT(t)
+
+	managedFields := []metav1.ManagedFieldsEntry{
+		{
+			Manager:    "test",
+			Operation:  metav1.ManagedFieldsOperationUpdate,
+			APIVersion: kustomizev1.GroupVersion.String() + "beta2",
+			FieldsType: "FieldsV1",
+			FieldsV1:   metav1.NewFieldsV1(`{"f:metadata":{}}`),
+		},
+	}
+	item := func(name string) metav1.PartialObjectMetadata {
+		return metav1.PartialObjectMetadata{
+			Name:          name,
+			Namespace:     "default",
+			ManagedFields: managedFields,
+		}
+	}
+
+	kc := &metadataMigrationClient{
+		pages: [][]metav1.PartialObjectMetadata{
+			{item("test-0"), item("test-1")},
+			{item("test-2")},
+		},
+	}
+
+	crd := &apiextensionsv1.CustomResourceDefinition{
+		Name: "kustomizations.kustomize.toolkit.fluxcd.io",
+		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+			Group: kustomizev1.GroupVersion.Group,
+			Names: apiextensionsv1.CustomResourceDefinitionNames{
+				Kind:     kustomizev1.KustomizationKind,
+				ListKind: kustomizev1.KustomizationKind + "List",
+			},
+		},
+	}
+
+	migrator := NewClusterMigrator(kc, nil)
+	err := migrator.migrateCR(context.Background(), crd, kustomizev1.GroupVersion.Version)
+	g.Expect(err).ToNot(HaveOccurred())
+
+	// Page 1 is listed and patched, then page 2 expires. The retry lists page 1
+	// again (skipping the patched objects) and patches page 2.
+	g.Expect(kc.listCalls).To(Equal(3))
+	g.Expect(kc.patched).To(ConsistOf("test-0", "test-1", "test-2"))
+	g.Expect(kc.patchTypes).To(ConsistOf(types.JSONPatchType, types.JSONPatchType, types.JSONPatchType))
 }
