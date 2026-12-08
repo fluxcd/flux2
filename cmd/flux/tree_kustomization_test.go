@@ -190,6 +190,46 @@ func TestGetFullObject(t *testing.T) {
 	}
 }
 
+func TestRedactSecretData(t *testing.T) {
+	secret := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"metadata":   map[string]any{"name": "creds"},
+		"data":       map[string]any{"token": "c2VjcmV0"},
+		"stringData": map[string]any{"password": "secret"},
+	}}
+
+	redactSecretData(secret, schema.GroupVersionKind{Kind: "Secret"})
+
+	for _, field := range []string{"data", "stringData"} {
+		values, found, err := unstructured.NestedStringMap(secret.Object, field)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !found || len(values) == 0 {
+			t.Fatalf("expected %s to be preserved", field)
+		}
+		for key, value := range values {
+			if value != "***" {
+				t.Fatalf("expected %s/%s to be redacted, got %q", field, key, value)
+			}
+		}
+	}
+	if secret.GetName() != "creds" {
+		t.Fatalf("expected metadata to be preserved, got %q", secret.GetName())
+	}
+
+	configMap := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"data":       map[string]any{"key": "value"},
+	}}
+	redactSecretData(configMap, schema.GroupVersionKind{Kind: "ConfigMap"})
+	if value, _, _ := unstructured.NestedString(configMap.Object, "data", "key"); value != "value" {
+		t.Fatalf("expected non-Secret data to be preserved, got %q", value)
+	}
+}
+
 func TestFullResourceTreeYAML(t *testing.T) {
 	resource := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1",

@@ -323,6 +323,7 @@ func getFullObject(ctx context.Context, kubeClient client.Client, gvk schema.Gro
 		Name:      objMetadata.Name,
 	}, obj)
 	if err == nil {
+		redactSecretData(obj, gvk)
 		return obj, nil
 	}
 	if !apierrors.IsNotFound(err) {
@@ -336,6 +337,21 @@ func getFullObject(ctx context.Context, kubeClient client.Client, gvk schema.Gro
 	obj.Object["error"] = fmt.Sprintf("failed to get %s %s/%s: %v",
 		gvk.Kind, objMetadata.Namespace, objMetadata.Name, err)
 	return obj, nil
+}
+
+func redactSecretData(obj *unstructured.Unstructured, gvk schema.GroupVersionKind) {
+	if obj == nil || gvk.Group != "" || gvk.Kind != "Secret" {
+		return
+	}
+	for _, field := range []string{"data", "stringData"} {
+		values, ok := obj.Object[field].(map[string]any)
+		if !ok {
+			continue
+		}
+		for key := range values {
+			values[key] = "***"
+		}
+	}
 }
 
 func stripManagedFields(obj *unstructured.Unstructured) {
