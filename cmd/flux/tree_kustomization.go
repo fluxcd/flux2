@@ -193,7 +193,7 @@ func treeKustomization(ctx context.Context, tree tree.ObjMetadataTree, item *kus
 				if compact && !strings.Contains(obj.GroupKind.Group, compactGroup) {
 					continue
 				}
-				ks.Add(obj)
+				ks.Add(obj.ObjMetadata)
 			}
 		}
 
@@ -279,9 +279,9 @@ func treeKustomizationFull(ctx context.Context, kTree tree.ObjMetadataTree, item
 				}
 				fullObj, err := getFullObject(ctx, kubeClient, schema.GroupVersionKind{
 					Group:   manifestObj.GroupKind.Group,
-					Version: "",
+					Version: manifestObj.Version,
 					Kind:    manifestObj.GroupKind.Kind,
-				}, manifestObj)
+				}, manifestObj.ObjMetadata)
 				if err != nil {
 					return err
 				}
@@ -357,7 +357,12 @@ type hrStorage struct {
 	Manifest string `json:"manifest,omitempty"`
 }
 
-func getHelmReleaseInventory(ctx context.Context, objectKey client.ObjectKey, kubeClient client.Client) ([]object.ObjMetadata, error) {
+type inventoryObject struct {
+	object.ObjMetadata
+	Version string
+}
+
+func getHelmReleaseInventory(ctx context.Context, objectKey client.ObjectKey, kubeClient client.Client) ([]inventoryObject, error) {
 	hr := &helmv2.HelmRelease{}
 	if err := kubeClient.Get(ctx, objectKey, hr); err != nil {
 		return nil, err
@@ -414,7 +419,13 @@ func getHelmReleaseInventory(ctx context.Context, objectKey client.ObjectKey, ku
 		}
 	}
 
-	result := object.UnstructuredSetToObjMetadataSet(objects)
+	result := make([]inventoryObject, 0, len(objects))
+	for _, obj := range objects {
+		result = append(result, inventoryObject{
+			ObjMetadata: object.UnstructuredToObjMetadata(obj),
+			Version:     obj.GroupVersionKind().Version,
+		})
+	}
 
 	// search for CRDs managed by the HelmRelease if installing or upgrading CRDs is enabled in spec
 	if (hr.Spec.Install != nil && len(hr.Spec.Install.CRDs) > 0 && hr.Spec.Install.CRDs != helmv2.Skip) ||
@@ -436,12 +447,15 @@ func getHelmReleaseInventory(ctx context.Context, objectKey client.ObjectKey, ku
 				}
 
 				if !found {
-					result = append(result, object.ObjMetadata{
-						Name: crd.GetName(),
-						GroupKind: schema.GroupKind{
-							Group: apiextensionsv1.GroupName,
-							Kind:  crdKind,
+					result = append(result, inventoryObject{
+						ObjMetadata: object.ObjMetadata{
+							Name: crd.GetName(),
+							GroupKind: schema.GroupKind{
+								Group: apiextensionsv1.GroupName,
+								Kind:  crdKind,
+							},
 						},
+						Version: apiextensionsv1.SchemeGroupVersion.Version,
 					})
 				}
 			}
