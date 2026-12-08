@@ -20,16 +20,23 @@ limitations under the License.
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/fluxcd/cli-utils/pkg/object"
@@ -159,10 +166,7 @@ func TestGetFullObject(t *testing.T) {
 	gvk := schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}
 	meta := object.ObjMetadata{Name: "podinfo", Namespace: "apps"}
 
-	obj, err := getFullObject(t.Context(), kubeClient, gvk, meta)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	obj := getFullObject(t.Context(), kubeClient, gvk, meta)
 	if obj.GetName() != "podinfo" || obj.GetNamespace() != "apps" {
 		t.Fatalf("unexpected object key: %s/%s", obj.GetNamespace(), obj.GetName())
 	}
@@ -173,10 +177,7 @@ func TestGetFullObject(t *testing.T) {
 	}
 
 	missingMeta := object.ObjMetadata{Name: "missing", Namespace: "apps"}
-	fallback, err := getFullObject(t.Context(), kubeClient, gvk, missingMeta)
-	if err != nil {
-		t.Fatalf("unexpected fallback error: %v", err)
-	}
+	fallback := getFullObject(t.Context(), kubeClient, gvk, missingMeta)
 	if fallback.GetAPIVersion() != "v1" || fallback.GetKind() != "ConfigMap" {
 		t.Fatalf("unexpected fallback GVK: %s %s", fallback.GetAPIVersion(), fallback.GetKind())
 	}
@@ -187,6 +188,74 @@ func TestGetFullObject(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	} else if !found || msg == "" {
 		t.Fatal("expected fallback object to include the missing object error")
+	}
+}
+
+func TestGetFullObjectReflectsGetErrors(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("failed to add core types to scheme: %v", err)
+	}
+
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, key.Name, errors.New("access denied"))
+			},
+		}).
+		Build()
+
+	gvk := schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}
+	obj := getFullObject(t.Context(), kubeClient, gvk, object.ObjMetadata{Name: "podinfo", Namespace: "apps"})
+	if obj.GetAPIVersion() != "v1" || obj.GetKind() != "ConfigMap" || obj.GetName() != "podinfo" {
+		t.Fatalf("unexpected stub: %s %s %s", obj.GetAPIVersion(), obj.GetKind(), obj.GetName())
+	}
+	if msg, found, err := unstructured.NestedString(obj.Object, "error"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	} else if !found || msg == "" {
+		t.Fatal("expected the get error to be reflected in the object")
+	}
+}
+
+func TestHelmReleaseInventory(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("failed to add core types to scheme: %v", err)
+	}
+
+	const manifest = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: podinfo\n  namespace: apps\n"
+	releaseJSON, err := json.Marshal(hrStorage{Name: "podinfo", Manifest: manifest})
+	if err != nil {
+		t.Fatalf("failed to marshal release: %v", err)
+	}
+
+	secret := &corev1.Secret{}
+	secret.SetName("sh.helm.release.v1.podinfo.v1")
+	secret.SetNamespace("apps")
+	secret.Data = map[string][]byte{"release": []byte(gzipBase64(t, releaseJSON))}
+
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()
+
+	hr := &helmv2.HelmRelease{}
+	hr.SetName("podinfo")
+	hr.SetNamespace("apps")
+	hr.Status.StorageNamespace = "apps"
+	hr.Status.History = helmv2.Snapshots{{
+		Name:      "podinfo",
+		Namespace: "apps",
+		Version:   1,
+	}}
+
+	objects, err := helmReleaseInventory(t.Context(), hr, kubeClient)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(objects) != 1 {
+		t.Fatalf("expected 1 object, got %d", len(objects))
+	}
+	if objects[0].Name != "podinfo" || objects[0].Namespace != "apps" || objects[0].Version != "v1" {
+		t.Fatalf("unexpected object: %s/%s %s", objects[0].Namespace, objects[0].Name, objects[0].Version)
 	}
 }
 

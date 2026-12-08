@@ -41,6 +41,10 @@ import (
 	"github.com/fluxcd/cli-utils/pkg/object"
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	"github.com/fluxcd/pkg/apis/meta"
+	"github.com/fluxcd/pkg/auth"
+	authutils "github.com/fluxcd/pkg/auth/utils"
+	runtimeClient "github.com/fluxcd/pkg/runtime/client"
 	ssautil "github.com/fluxcd/pkg/ssa/utils"
 
 	"github.com/fluxcd/flux2/v2/internal/tree"
@@ -110,9 +114,7 @@ func treeKsCmdRun(cmd *cobra.Command, args []string) error {
 			stripManagedFields(root)
 		}
 		kTree := tree.NewResource(root)
-		if err := treeKustomizationFull(ctx, kTree, k, kubeClient, treeKsArgs.compact, treeKsArgs.showManagedFields); err != nil {
-			return err
-		}
+		treeKustomizationFull(ctx, kTree, k, root, kubeClient, treeKsArgs.compact, treeKsArgs.showManagedFields)
 		data, err := yaml.Marshal(kTree)
 		if err != nil {
 			return err
@@ -229,9 +231,20 @@ func kustomizationToUnstructured(k *kustomizev1.Kustomization) (*unstructured.Un
 	return u, nil
 }
 
-func treeKustomizationFull(ctx context.Context, kTree tree.ObjMetadataTree, item *kustomizev1.Kustomization, kubeClient client.Client, compact, showManagedFields bool) error {
+func treeKustomizationFull(ctx context.Context, kTree tree.ObjMetadataTree, item *kustomizev1.Kustomization,
+	itemObj *unstructured.Unstructured, itemClient client.Client, compact, showManagedFields bool) {
 	if item.Status.Inventory == nil || len(item.Status.Inventory.Entries) == 0 {
-		return nil
+		return
+	}
+
+	// The inventory objects live on the cluster targeted by spec.kubeConfig,
+	// which may differ from the cluster where the Kustomization object lives.
+	targetClient, err := clientForKubeConfig(ctx, itemClient, item.Namespace, item.Spec.KubeConfig,
+		kustomizev1.GroupVersion.Group, kustomizev1.KustomizationKind, item)
+	if err != nil {
+		setObjectError(itemObj, fmt.Errorf("failed to build client for Kustomization %s: %w",
+			client.ObjectKeyFromObject(item), err))
+		return
 	}
 
 	compactGroup := "toolkit.fluxcd.io"
@@ -239,7 +252,8 @@ func treeKustomizationFull(ctx context.Context, kTree tree.ObjMetadataTree, item
 	for _, entry := range item.Status.Inventory.Entries {
 		objMetadata, err := object.ParseObjMetadata(entry.ID)
 		if err != nil {
-			return err
+			setObjectError(itemObj, fmt.Errorf("failed to parse inventory entry %q: %w", entry.ID, err))
+			return
 		}
 
 		if compact && !strings.Contains(objMetadata.GroupKind.Group, compactGroup) {
@@ -258,33 +272,44 @@ func treeKustomizationFull(ctx context.Context, kTree tree.ObjMetadataTree, item
 			Version: entry.Version,
 			Kind:    objMetadata.GroupKind.Kind,
 		}
-		obj, err := getFullObject(ctx, kubeClient, gvk, objMetadata)
-		if err != nil {
-			return err
-		}
+		obj := getFullObject(ctx, targetClient, gvk, objMetadata)
 		if !showManagedFields {
 			stripManagedFields(obj)
 		}
 		ks := kTree.AddResource(obj)
 
 		if gvk.Group == helmv2.GroupVersion.Group && gvk.Kind == helmv2.HelmReleaseKind {
-			objects, err := getHelmReleaseInventory(
-				ctx, client.ObjectKey{Namespace: objMetadata.Namespace, Name: objMetadata.Name}, kubeClient)
-			if err != nil {
-				return err
+			hr := &helmv2.HelmRelease{}
+			key := client.ObjectKey{Namespace: objMetadata.Namespace, Name: objMetadata.Name}
+			if err := targetClient.Get(ctx, key, hr); err != nil {
+				setObjectError(obj, fmt.Errorf("failed to get HelmRelease %s: %w", key, err))
+				continue
 			}
+
+			// The Helm release storage and its resources live on the cluster
+			// targeted by the HelmRelease kubeConfig.
+			helmClient, err := clientForKubeConfig(ctx, targetClient, hr.Namespace, hr.Spec.KubeConfig,
+				helmv2.GroupVersion.Group, helmv2.HelmReleaseKind, hr)
+			if err != nil {
+				setObjectError(obj, fmt.Errorf("failed to build client for HelmRelease %s: %w", key, err))
+				continue
+			}
+
+			objects, err := helmReleaseInventory(ctx, hr, helmClient)
+			if err != nil {
+				setObjectError(obj, fmt.Errorf("failed to get inventory for HelmRelease %s: %w", key, err))
+				continue
+			}
+
 			for _, manifestObj := range objects {
 				if compact && !strings.Contains(manifestObj.GroupKind.Group, compactGroup) {
 					continue
 				}
-				fullObj, err := getFullObject(ctx, kubeClient, schema.GroupVersionKind{
+				fullObj := getFullObject(ctx, helmClient, schema.GroupVersionKind{
 					Group:   manifestObj.GroupKind.Group,
 					Version: manifestObj.Version,
 					Kind:    manifestObj.GroupKind.Kind,
 				}, manifestObj.ObjMetadata)
-				if err != nil {
-					return err
-				}
 				if !showManagedFields {
 					stripManagedFields(fullObj)
 				}
@@ -292,30 +317,53 @@ func treeKustomizationFull(ctx context.Context, kTree tree.ObjMetadataTree, item
 			}
 		}
 
-		if gvk.Group == kustomizev1.GroupVersion.Group &&
-			gvk.Kind == kustomizev1.KustomizationKind &&
-			item.Spec.KubeConfig == nil {
+		if gvk.Group == kustomizev1.GroupVersion.Group && gvk.Kind == kustomizev1.KustomizationKind {
 			k := &kustomizev1.Kustomization{}
-			err = kubeClient.Get(ctx, client.ObjectKey{
-				Namespace: objMetadata.Namespace,
-				Name:      objMetadata.Name,
-			}, k)
-			if err != nil {
-				if apierrors.IsNotFound(err) {
-					continue
-				}
-				return fmt.Errorf("failed to find object: %w", err)
+			key := client.ObjectKey{Namespace: objMetadata.Namespace, Name: objMetadata.Name}
+			if err := targetClient.Get(ctx, key, k); err != nil {
+				setObjectError(obj, fmt.Errorf("failed to get Kustomization %s: %w", key, err))
+				continue
 			}
-			if err := treeKustomizationFull(ctx, ks, k, kubeClient, compact, showManagedFields); err != nil {
-				return err
-			}
+			treeKustomizationFull(ctx, ks, k, obj, targetClient, compact, showManagedFields)
 		}
 	}
-
-	return nil
 }
 
-func getFullObject(ctx context.Context, kubeClient client.Client, gvk schema.GroupVersionKind, objMetadata object.ObjMetadata) (*unstructured.Unstructured, error) {
+// clientForKubeConfig returns a client for the cluster targeted by the given
+// kubeConfig reference, using baseClient to read the referenced Secret or
+// ConfigMap. When kubeConfig is nil, baseClient is returned unchanged.
+// This mirrors the remote client construction used by kustomize-controller
+// and helm-controller.
+func clientForKubeConfig(ctx context.Context, baseClient client.Client, namespace string,
+	kubeConfig *meta.KubeConfigReference, group, kind string, obj client.Object) (client.Client, error) {
+	if kubeConfig == nil {
+		return baseClient, nil
+	}
+
+	var provider runtimeClient.ProviderRESTConfigFetcher
+	if kubeConfig.SecretRef == nil && kubeConfig.ConfigMapRef != nil {
+		provider = runtimeClient.ProviderRESTConfigFetcher(
+			authutils.GetRESTConfigFetcher(
+				authutils.WithAuthOptions(auth.WithObject(group, kind, obj)),
+			),
+		)
+	}
+
+	impersonator := runtimeClient.NewImpersonator(baseClient,
+		runtimeClient.WithScheme(baseClient.Scheme()),
+		runtimeClient.WithKubeConfig(kubeConfig, runtimeClient.KubeConfigOptions{}, namespace, provider),
+	)
+	remoteClient, _, err := impersonator.GetClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return remoteClient, nil
+}
+
+// getFullObject returns the object fetched from kubeClient. When the object
+// cannot be retrieved, it returns a metadata stub with the error reflected in
+// the object body instead of failing the whole tree.
+func getFullObject(ctx context.Context, kubeClient client.Client, gvk schema.GroupVersionKind, objMetadata object.ObjMetadata) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{}
 	obj.SetGroupVersionKind(gvk)
 	err := kubeClient.Get(ctx, client.ObjectKey{
@@ -324,19 +372,29 @@ func getFullObject(ctx context.Context, kubeClient client.Client, gvk schema.Gro
 	}, obj)
 	if err == nil {
 		redactSecretData(obj, gvk)
-		return obj, nil
-	}
-	if !apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("failed to get %s %s/%s: %w", gvk.String(), objMetadata.Namespace, objMetadata.Name, err)
+		return obj
 	}
 
-	obj.SetAPIVersion(gvk.GroupVersion().String())
+	obj.Object = nil
+	if gvk.Version != "" {
+		obj.SetAPIVersion(gvk.GroupVersion().String())
+	}
 	obj.SetKind(gvk.Kind)
 	obj.SetName(objMetadata.Name)
 	obj.SetNamespace(objMetadata.Namespace)
-	obj.Object["error"] = fmt.Sprintf("failed to get %s %s/%s: %v",
-		gvk.Kind, objMetadata.Namespace, objMetadata.Name, err)
-	return obj, nil
+	setObjectError(obj, fmt.Errorf("failed to get %s %s/%s: %w",
+		gvk.Kind, objMetadata.Namespace, objMetadata.Name, err))
+	return obj
+}
+
+func setObjectError(obj *unstructured.Unstructured, err error) {
+	if obj == nil || err == nil {
+		return
+	}
+	if obj.Object == nil {
+		obj.Object = make(map[string]any)
+	}
+	obj.Object["error"] = err.Error()
 }
 
 func redactSecretData(obj *unstructured.Unstructured, gvk schema.GroupVersionKind) {
@@ -380,6 +438,9 @@ type inventoryObject struct {
 	Version string
 }
 
+// getHelmReleaseInventory returns the objects managed by a HelmRelease,
+// skipping releases that target a remote cluster. It is used for the
+// metadata-only tree.
 func getHelmReleaseInventory(ctx context.Context, objectKey client.ObjectKey, kubeClient client.Client) ([]inventoryObject, error) {
 	hr := &helmv2.HelmRelease{}
 	if err := kubeClient.Get(ctx, objectKey, hr); err != nil {
@@ -391,6 +452,14 @@ func getHelmReleaseInventory(ctx context.Context, objectKey client.ObjectKey, ku
 		return nil, nil
 	}
 
+	return helmReleaseInventory(ctx, hr, kubeClient)
+}
+
+// helmReleaseInventory returns the objects managed by a HelmRelease. The
+// storageClient must target the cluster where the Helm release is stored,
+// which is the cluster targeted by hr.Spec.KubeConfig when set.
+func helmReleaseInventory(ctx context.Context, hr *helmv2.HelmRelease, storageClient client.Client) ([]inventoryObject, error) {
+	objectKey := client.ObjectKeyFromObject(hr)
 	storageNamespace := hr.Status.StorageNamespace
 	latest := hr.Status.History.Latest()
 	if len(storageNamespace) == 0 || latest == nil {
@@ -404,7 +473,7 @@ func getHelmReleaseInventory(ctx context.Context, objectKey client.ObjectKey, ku
 	}
 
 	storageSecret := &corev1.Secret{}
-	if err := kubeClient.Get(ctx, storageKey, storageSecret); err != nil {
+	if err := storageClient.Get(ctx, storageKey, storageSecret); err != nil {
 		// skip release if it has no storage
 		if apierrors.IsNotFound(err) {
 			return nil, nil
@@ -431,7 +500,7 @@ func getHelmReleaseInventory(ctx context.Context, objectKey client.ObjectKey, ku
 	// set the namespace on namespaced objects
 	for _, obj := range objects {
 		if obj.GetNamespace() == "" {
-			if isNamespaced, _ := apiutil.IsObjectNamespaced(obj, kubeClient.Scheme(), kubeClient.RESTMapper()); isNamespaced {
+			if isNamespaced, _ := apiutil.IsObjectNamespaced(obj, storageClient.Scheme(), storageClient.RESTMapper()); isNamespaced {
 				obj.SetNamespace(latest.Namespace)
 			}
 		}
@@ -454,7 +523,7 @@ func getHelmReleaseInventory(ctx context.Context, objectKey client.ObjectKey, ku
 		}
 		crdKind := "CustomResourceDefinition"
 		var list apiextensionsv1.CustomResourceDefinitionList
-		if err := kubeClient.List(ctx, &list, selector); err == nil {
+		if err := storageClient.List(ctx, &list, selector); err == nil {
 			for _, crd := range list.Items {
 				found := false
 				for _, r := range result {
@@ -466,12 +535,10 @@ func getHelmReleaseInventory(ctx context.Context, objectKey client.ObjectKey, ku
 
 				if !found {
 					result = append(result, inventoryObject{
-						ObjMetadata: object.ObjMetadata{
-							Name: crd.GetName(),
-							GroupKind: schema.GroupKind{
-								Group: apiextensionsv1.GroupName,
-								Kind:  crdKind,
-							},
+						Name: crd.GetName(),
+						GroupKind: schema.GroupKind{
+							Group: apiextensionsv1.GroupName,
+							Kind:  crdKind,
 						},
 						Version: apiextensionsv1.SchemeGroupVersion.Version,
 					})
