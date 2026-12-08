@@ -93,7 +93,7 @@ func createTenantCmdRun(cmd *cobra.Command, args []string) error {
 	var roleBindings []rbacv1.RoleBinding
 
 	for _, ns := range tenantArgs.namespaces {
-		if err := validation.IsQualifiedName(ns); len(err) > 0 {
+		if err := validation.IsDNS1123Label(ns); len(err) > 0 {
 			return fmt.Errorf("invalid namespace '%s': %v", ns, err)
 		}
 
@@ -114,7 +114,7 @@ func createTenantCmdRun(cmd *cobra.Command, args []string) error {
 		if tenantArgs.account != "" {
 			accountName = tenantArgs.account
 		}
-		if err := validation.IsQualifiedName(accountName); len(err) > 0 {
+		if err := validation.IsDNS1123Subdomain(accountName); len(err) > 0 {
 			return fmt.Errorf("invalid service-account name '%s': %v", accountName, err)
 		}
 
