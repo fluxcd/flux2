@@ -183,6 +183,11 @@ func TestGetFullObject(t *testing.T) {
 	if fallback.GetName() != "missing" {
 		t.Fatalf("unexpected fallback name: %q", fallback.GetName())
 	}
+	if msg, found, err := unstructured.NestedString(fallback.Object, "error"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	} else if !found || msg == "" {
+		t.Fatal("expected fallback object to include the missing object error")
+	}
 }
 
 func TestFullResourceTreeYAML(t *testing.T) {

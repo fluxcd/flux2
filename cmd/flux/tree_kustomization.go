@@ -333,6 +333,8 @@ func getFullObject(ctx context.Context, kubeClient client.Client, gvk schema.Gro
 	obj.SetKind(gvk.Kind)
 	obj.SetName(objMetadata.Name)
 	obj.SetNamespace(objMetadata.Namespace)
+	obj.Object["error"] = fmt.Sprintf("failed to get %s %s/%s: %v",
+		gvk.Kind, objMetadata.Namespace, objMetadata.Name, err)
 	return obj, nil
 }
 
