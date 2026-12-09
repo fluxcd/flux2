@@ -127,7 +127,7 @@ func (b *PlainGitBootstrapper) ReconcileComponents(ctx context.Context, manifest
 		var cloned bool
 		if err = retry(1, 2*time.Second, func() (err error) {
 			if err = b.cleanGitRepoDir(); err != nil {
-				b.logger.Warningf(" failed to clean directory for git repo: %w", err)
+				b.logger.Warningf(" failed to clean directory for git repo: %s", err)
 				return
 			}
 			_, err = b.gitClient.Clone(ctx, b.url, repository.CloneConfig{
@@ -283,7 +283,7 @@ func (b *PlainGitBootstrapper) ReconcileSyncConfig(ctx context.Context, options 
 			var cloned bool
 			if err = retry(1, 2*time.Second, func() (err error) {
 				if err = b.cleanGitRepoDir(); err != nil {
-					b.logger.Warningf(" failed to clean directory for git repo: %w", err)
+					b.logger.Warningf(" failed to clean directory for git repo: %s", err)
 					return
 				}
 				_, err = b.gitClient.Clone(ctx, b.url, repository.CloneConfig{
@@ -377,7 +377,7 @@ func (b *PlainGitBootstrapper) ReconcileSyncConfig(ctx context.Context, options 
 				}
 				if err = retry(1, 2*time.Second, func() (err error) {
 					if err = b.cleanGitRepoDir(); err != nil {
-						b.logger.Warningf(" failed to clean directory for git repo: %w", err)
+						b.logger.Warningf(" failed to clean directory for git repo: %s", err)
 						return
 					}
 					_, err = b.gitClient.Clone(ctx, b.url, repository.CloneConfig{
