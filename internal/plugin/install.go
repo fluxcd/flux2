@@ -363,17 +363,34 @@ func extractFromZip(archivePath, targetName, destPath string) error {
 	return fmt.Errorf("binary %q not found in archive", targetName)
 }
 
-func writeStreamToFile(r io.Reader, destPath string) error {
-	out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+// writeStreamToFile streams r into a temporary file next to destPath and
+// renames it into place. Renaming replaces destPath itself, so a symlink at
+// destPath is replaced rather than followed, and a failed write leaves any
+// previously installed binary untouched.
+func writeStreamToFile(r io.Reader, destPath string) (err error) {
+	out, err := os.CreateTemp(filepath.Dir(destPath), ".flux-plugin-*")
 	if err != nil {
 		return fmt.Errorf("failed to create %s: %w", destPath, err)
 	}
-
-	if _, err := io.Copy(out, r); err != nil {
-		if closeErr := out.Close(); closeErr != nil {
-			return fmt.Errorf("failed to write plugin binary: %w (also failed to close file: %v)", err, closeErr)
+	tmpPath := out.Name()
+	defer func() {
+		if err != nil {
+			os.Remove(tmpPath)
 		}
+	}()
+
+	if _, err = io.Copy(out, r); err != nil {
+		out.Close()
 		return fmt.Errorf("failed to write plugin binary: %w", err)
 	}
-	return out.Close()
+	if err = out.Close(); err != nil {
+		return fmt.Errorf("failed to write plugin binary: %w", err)
+	}
+	if err = os.Chmod(tmpPath, 0o755); err != nil {
+		return fmt.Errorf("failed to set permissions on %s: %w", destPath, err)
+	}
+	if err = os.Rename(tmpPath, destPath); err != nil {
+		return fmt.Errorf("failed to install plugin binary: %w", err)
+	}
+	return nil
 }
