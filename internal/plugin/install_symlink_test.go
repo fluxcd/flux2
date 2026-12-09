@@ -129,3 +129,42 @@ func TestWriteStreamToFileFailureKeepsExistingBinary(t *testing.T) {
 		t.Errorf("expected only the original binary in %s, found %d entries", dir, len(entries))
 	}
 }
+
+func TestWriteReceiptOverSymlinkDoesNotModifyTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks require elevated privileges on Windows")
+	}
+
+	pluginDir := t.TempDir()
+	targetPath := filepath.Join(t.TempDir(), "receipt.yaml")
+	targetContent := []byte("name: other")
+	if err := os.WriteFile(targetPath, targetContent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetPath, receiptPath(pluginDir, "validate")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeReceipt(pluginDir, "validate", &plugintypes.Receipt{Name: "validate", Version: "1.2.3"}); err != nil {
+		t.Fatalf("writing receipt: %v", err)
+	}
+
+	got, err := os.ReadFile(targetPath)
+	if err != nil {
+		t.Fatalf("reading symlink target: %v", err)
+	}
+	if !bytes.Equal(got, targetContent) {
+		t.Errorf("receipt was written through the symlink: got %q, want %q", got, targetContent)
+	}
+	if r := ReadReceipt(pluginDir, "validate"); r == nil || r.Version != "1.2.3" {
+		t.Errorf("expected installed receipt with version 1.2.3, got %+v", r)
+	}
+
+	info, err := os.Stat(receiptPath(pluginDir, "validate"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o644 {
+		t.Errorf("receipt mode = %o, want 644", info.Mode().Perm())
+	}
+}
