@@ -28,7 +28,7 @@ require (
 	github.com/fluxcd/pkg/oci v0.73.0
 	github.com/fluxcd/pkg/runtime v0.122.0
 	github.com/fluxcd/pkg/sourceignore v0.22.0
-	github.com/fluxcd/pkg/ssa v0.83.0
+	github.com/fluxcd/pkg/ssa v0.83.1
 	github.com/fluxcd/pkg/ssh v0.29.1
 	github.com/fluxcd/pkg/tar v1.4.0
 	github.com/fluxcd/pkg/version v0.20.0
