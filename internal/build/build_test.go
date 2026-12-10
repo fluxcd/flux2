@@ -536,6 +536,22 @@ func Test_kustomizationPath(t *testing.T) {
 			expected: "path/to/local/git/my-path",
 		},
 		{
+			name: "path outside of the repo",
+			kustomization: &kustomizev1.Kustomization{
+				Name:      "my-app",
+				Namespace: "flux-system",
+				Spec: kustomizev1.KustomizationSpec{
+					Path: "../../../outside",
+					SourceRef: kustomizev1.CrossNamespaceSourceReference{
+						Kind:      "GitRepository",
+						Name:      "my-repo",
+						Namespace: "flux-system",
+					},
+				},
+			},
+			expected: "path/to/local/git/outside",
+		},
+		{
 			name: "repo not found",
 			kustomization: &kustomizev1.Kustomization{
 				Name:      "my-app",
@@ -583,6 +599,95 @@ func Test_kustomizationPath(t *testing.T) {
 				}
 			}
 
+		})
+	}
+}
+
+func Test_kustomizationPath_localSource(t *testing.T) {
+	tmpDir := t.TempDir()
+	for _, dir := range []string{"work", "src/apps", "outside"} {
+		if err := os.MkdirAll(filepath.Join(tmpDir, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("apps", filepath.Join(tmpDir, "src", "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../outside", filepath.Join(tmpDir, "src", "escape")); err != nil {
+		t.Fatal(err)
+	}
+	chdirTemp(t, filepath.Join(tmpDir, "work"))
+
+	tests := []struct {
+		name      string
+		localPath string
+		path      string
+		expected  string
+	}{
+		{
+			name:      "root with parent directory",
+			localPath: "../src",
+			path:      "./apps",
+			expected:  "../src/apps",
+		},
+		{
+			name:      "root itself",
+			localPath: "../src",
+			path:      "./",
+			expected:  "../src",
+		},
+		{
+			name:      "absolute root",
+			localPath: filepath.Join(tmpDir, "src"),
+			path:      "./apps",
+			expected:  filepath.Join(tmpDir, "src", "apps"),
+		},
+		{
+			name:      "path outside of the root",
+			localPath: "../src",
+			path:      "../outside",
+			expected:  "../src/outside",
+		},
+		{
+			name:      "symlink inside the root",
+			localPath: "../src",
+			path:      "./link",
+			expected:  "../src/apps",
+		},
+		{
+			name:      "symlink outside of the root",
+			localPath: "../src",
+			path:      "./escape",
+			expected:  "../src/outside",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := &Builder{
+				localSources: map[string]string{
+					"GitRepository/flux-system/my-repo": tt.localPath,
+				},
+			}
+			k := &kustomizev1.Kustomization{
+				Name:      "my-app",
+				Namespace: "flux-system",
+				Spec: kustomizev1.KustomizationSpec{
+					Path: tt.path,
+					SourceRef: kustomizev1.CrossNamespaceSourceReference{
+						Kind: "GitRepository",
+						Name: "my-repo",
+					},
+				},
+			}
+
+			actual, err := b.kustomizationPath(k)
+			if err != nil {
+				t.Fatalf("unexpected err '%s'", err)
+			}
+			if actual != tt.expected {
+				t.Errorf("got '%v', want '%v'", actual, tt.expected)
+			}
 		})
 	}
 }
