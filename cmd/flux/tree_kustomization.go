@@ -132,7 +132,9 @@ func treeKustomization(ctx context.Context, tree tree.ObjMetadataTree, item *kus
 	return treeKustomizationWithPath(ctx, tree, item, kubeClient, compact, make(map[client.ObjectKey]bool))
 }
 
-// treeKustomizationWithPath tracks ancestors while preserving shared subtrees.
+// treeKustomizationWithPath tracks the Kustomizations on the current path from
+// the root, so that an inventory entry pointing back to one of them is printed
+// as a leaf instead of being traversed again.
 func treeKustomizationWithPath(ctx context.Context, tree tree.ObjMetadataTree, item *kustomizev1.Kustomization, kubeClient client.Client, compact bool, path map[client.ObjectKey]bool) error {
 	itemKey := client.ObjectKeyFromObject(item)
 	path[itemKey] = true
@@ -157,7 +159,7 @@ func treeKustomizationWithPath(ctx context.Context, tree tree.ObjMetadataTree, i
 		isKustomization := objMetadata.GroupKind.Group == kustomizev1.GroupVersion.Group &&
 			objMetadata.GroupKind.Kind == kustomizev1.KustomizationKind
 		objectKey := client.ObjectKey{Namespace: objMetadata.Namespace, Name: objMetadata.Name}
-		if isKustomization && (objectKey == itemKey || (item.Spec.KubeConfig == nil && path[objectKey])) {
+		if isKustomization && objectKey == itemKey {
 			continue
 		}
 
@@ -183,8 +185,10 @@ func treeKustomizationWithPath(ctx context.Context, tree tree.ObjMetadataTree, i
 		}
 
 		if isKustomization &&
-			// skip kustomization if it targets a remote clusters
-			item.Spec.KubeConfig == nil {
+			// skip kustomization if it targets a remote cluster
+			item.Spec.KubeConfig == nil &&
+			// skip kustomization if it is an ancestor (cyclic inventory)
+			!path[objectKey] {
 			k := &kustomizev1.Kustomization{}
 			err = kubeClient.Get(ctx, objectKey, k)
 			if err != nil {

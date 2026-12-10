@@ -21,6 +21,16 @@
         {
           "resource": {
             "Namespace": "{{ .fluxns }}",
+            "Name": "cycle-a",
+            "GroupKind": {
+              "Group": "kustomize.toolkit.fluxcd.io",
+              "Kind": "Kustomization"
+            }
+          }
+        },
+        {
+          "resource": {
+            "Namespace": "{{ .fluxns }}",
             "Name": "config",
             "GroupKind": {
               "Group": "",
