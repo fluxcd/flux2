@@ -1,0 +1,5 @@
+Kustomization/{{ .fluxns }}/cycle-a
+└── Kustomization/{{ .fluxns }}/cycle-b
+    ├── Kustomization/{{ .fluxns }}/cycle-a
+    └── ConfigMap/{{ .fluxns }}/config
+
