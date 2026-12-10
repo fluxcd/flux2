@@ -363,7 +363,7 @@ func applySopsDiff(data map[string]any, liveObject, mergedObject *unstructured.U
 }
 
 func sopsComparableByKeys(object *unstructured.Unstructured) []string {
-	m := object.Object[dataField].(map[string]any)
+	m, _ := object.Object[dataField].(map[string]any)
 	keys := make([]string, len(m))
 	i := 0
 	for k := range m {
@@ -373,7 +373,9 @@ func sopsComparableByKeys(object *unstructured.Unstructured) []string {
 		i++
 	}
 
-	object.Object[dataField] = m
+	if m != nil {
+		object.Object[dataField] = m
+	}
 
 	sort.Strings(keys)
 
