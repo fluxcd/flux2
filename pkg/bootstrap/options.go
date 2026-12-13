@@ -181,6 +181,7 @@ func LoadEntityListFromPath(path string) (openpgp.EntityList, error) {
 	if err != nil {
 		return nil, fmt.Errorf("unable to open GPG key ring: %w", err)
 	}
+	defer r.Close()
 	entityList, err := openpgp.ReadKeyRing(r)
 	if err != nil {
 		return nil, fmt.Errorf("unable to read GPG key ring: %w", err)
