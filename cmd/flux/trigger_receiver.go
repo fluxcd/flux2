@@ -176,6 +176,16 @@ func init() {
 	triggerCmd.AddCommand(triggerReceiverCmd)
 }
 
+// webhookClient sends the Receiver webhook request. It does not follow
+// redirects: the request carries authentication material bound to the address
+// given in --url, and Go copies custom headers to every redirect target and
+// the Authorization header to any host under the same domain.
+var webhookClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
 func triggerReceiverCmdRun(cmd *cobra.Command, args []string) error {
 	name := args[0]
 
@@ -239,11 +249,18 @@ func triggerReceiverCmdRun(cmd *cobra.Command, args []string) error {
 			req.Header.Set(k, v)
 		}
 
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := webhookClient.Do(req)
 		if err != nil {
 			return true, fmt.Errorf("request to %s failed: %w", webhookURL, err)
 		}
 		defer resp.Body.Close()
+
+		// Redirects are not followed, so a 3xx means --url does not point at
+		// the webhook itself and there is nothing to retry.
+		if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
+			return false, fmt.Errorf("request to %s was redirected to %q, set --url to the address the Receiver webhook is served from",
+				webhookURL, resp.Header.Get("Location"))
+		}
 
 		body, _ := io.ReadAll(resp.Body)
 		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
