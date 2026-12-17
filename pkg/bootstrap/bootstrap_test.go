@@ -35,6 +35,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	. "github.com/onsi/gomega"
 	gossh "golang.org/x/crypto/ssh"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -45,6 +46,8 @@ import (
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/fluxcd/flux2/v2/internal/utils"
+	"github.com/fluxcd/flux2/v2/pkg/log"
+	"github.com/fluxcd/flux2/v2/pkg/manifestgen/sourcesecret"
 )
 
 func Test_hasRevision(t *testing.T) {
@@ -589,4 +592,79 @@ func TestPlainGitBootstrapper_sshSignerProducesVerifiableCommit(t *testing.T) {
 
 	_, err = signature.VerifySSHSignature(commit.PGPSignature, payload, string(authorizedKey))
 	g.Expect(err).ToNot(HaveOccurred())
+}
+
+func TestPlainGitBootstrapper_ReconcileSourceSecret(t *testing.T) {
+	const secretName = "flux-system"
+
+	tests := []struct {
+		name     string
+		options  sourcesecret.Options
+		expected map[string]string
+	}{
+		{
+			name: "bearer token is written over the stored one",
+			options: sourcesecret.Options{
+				Name:        secretName,
+				Namespace:   secretName,
+				GitScheme:   "https",
+				BearerToken: "new-token",
+			},
+			expected: map[string]string{
+				sourcesecret.BearerTokenKey: "new-token",
+			},
+		},
+		{
+			name: "basic auth is written over the stored one",
+			options: sourcesecret.Options{
+				Name:      secretName,
+				Namespace: secretName,
+				GitScheme: "https",
+				Username:  "git",
+				Password:  "new-password",
+			},
+			expected: map[string]string{
+				sourcesecret.UsernameSecretKey: "git",
+				sourcesecret.PasswordSecretKey: "new-password",
+			},
+		},
+		{
+			name: "without credentials the stored secret is kept",
+			options: sourcesecret.Options{
+				Name:      secretName,
+				Namespace: secretName,
+				GitScheme: "https",
+			},
+			expected: map[string]string{
+				sourcesecret.BearerTokenKey: "old-token",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			existing := &corev1.Secret{
+				APIVersion: "v1",
+				Kind:       "Secret",
+				Name:       secretName,
+				Namespace:  secretName,
+				StringData: map[string]string{
+					sourcesecret.BearerTokenKey: "old-token",
+				},
+			}
+			kubeClient := fake.NewClientBuilder().
+				WithScheme(utils.NewScheme()).
+				WithObjects(existing).
+				Build()
+
+			b := &PlainGitBootstrapper{kube: kubeClient, logger: log.NopLogger{}}
+			g.Expect(b.ReconcileSourceSecret(context.TODO(), tt.options)).To(Succeed())
+
+			var got corev1.Secret
+			g.Expect(kubeClient.Get(context.TODO(), client.ObjectKeyFromObject(existing), &got)).To(Succeed())
+			g.Expect(got.StringData).To(Equal(tt.expected))
+		})
+	}
 }
