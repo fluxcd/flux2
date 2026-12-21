@@ -1,0 +1,3 @@
+ArtifactGenerator/{{ .fluxns }}/escape
+└── ExternalArtifact/{{ .fluxns }}/^[[2Jspoofed\rhidden
+

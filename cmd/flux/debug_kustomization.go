@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/cli-runtime/pkg/printers"
 	"sigs.k8s.io/yaml"
 
 	"github.com/fluxcd/flux2/v2/internal/utils"
@@ -141,7 +142,7 @@ func debugKustomizationCmdRun(cmd *cobra.Command, args []string) error {
 		sort.Strings(keys)
 
 		for _, k := range keys {
-			rootCmd.Println(k + "=" + finalVars[k])
+			rootCmd.Println(printers.EscapeTerminal(k + "=" + finalVars[k]))
 		}
 	}
 

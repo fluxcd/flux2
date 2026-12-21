@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	k8sprinters "k8s.io/cli-runtime/pkg/printers"
 
 	"github.com/fluxcd/flux2/v2/internal/plugin"
 	plugintypes "github.com/fluxcd/flux2/v2/pkg/plugin"
@@ -185,11 +186,16 @@ func pluginDigestTrees(catalogClient *plugin.CatalogClient, entries []plugintype
 // as the root and one branch per os/arch, digests aligned per plugin.
 func printPluginDigestTrees(w io.Writer, trees []pluginDigestTree) {
 	for _, t := range trees {
-		fmt.Fprintf(w, "%s  %s  %s\n", t.name, t.version, t.description)
+		fmt.Fprintf(w, "%s  %s  %s\n",
+			k8sprinters.EscapeTerminal(t.name),
+			k8sprinters.EscapeTerminal(t.version),
+			k8sprinters.EscapeTerminal(t.description))
 
+		platforms := make([]string, len(t.platforms))
 		width := 0
-		for _, plat := range t.platforms {
-			if l := len(plat.OS) + len(plat.Arch) + 1; l > width {
+		for i, plat := range t.platforms {
+			platforms[i] = k8sprinters.EscapeTerminal(plat.OS + "/" + plat.Arch)
+			if l := len(platforms[i]); l > width {
 				width = l
 			}
 		}
@@ -198,7 +204,7 @@ func printPluginDigestTrees(w io.Writer, trees []pluginDigestTree) {
 			if i == len(t.platforms)-1 {
 				branch = "└──"
 			}
-			fmt.Fprintf(w, "%s %-*s  %s\n", branch, width, plat.OS+"/"+plat.Arch, plat.Checksum)
+			fmt.Fprintf(w, "%s %-*s  %s\n", branch, width, platforms[i], k8sprinters.EscapeTerminal(plat.Checksum))
 		}
 	}
 }

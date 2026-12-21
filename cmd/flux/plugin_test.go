@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/fluxcd/flux2/v2/internal/plugin"
+	plugintypes "github.com/fluxcd/flux2/v2/pkg/plugin"
 )
 
 func TestPluginAppearsInHelp(t *testing.T) {
@@ -513,5 +515,25 @@ func TestPluginSearchErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPrintPluginDigestTreesEscapesControlCharacters(t *testing.T) {
+	var buf bytes.Buffer
+	printPluginDigestTrees(&buf, []pluginDigestTree{{
+		name:        "operator",
+		version:     "0.45.0",
+		description: "manages \x1b[2Kthe Flux operator\rhidden",
+		platforms: []plugintypes.Platform{
+			{OS: "linux", Arch: "amd64", Checksum: "sha256:\x1b[2Jdeadbeef"},
+			{OS: "darwin", Arch: "arm64", Checksum: "sha256:cafebabe"},
+		},
+	}})
+
+	want := "operator  0.45.0  manages ^[[2Kthe Flux operator\\rhidden\n" +
+		"├── linux/amd64   sha256:^[[2Jdeadbeef\n" +
+		"└── darwin/arm64  sha256:cafebabe\n"
+	if got := buf.String(); got != want {
+		t.Errorf("unexpected output:\n got: %q\nwant: %q", got, want)
 	}
 }

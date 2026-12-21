@@ -23,6 +23,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/cli-runtime/pkg/printers"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -108,7 +109,7 @@ func treeArtifactGeneratorCmdRun(cmd *cobra.Command, args []string) error {
 		}
 		rootCmd.Println(string(data))
 	default:
-		rootCmd.Println(kTree.Print())
+		rootCmd.Println(printers.EscapeTerminal(kTree.Print()))
 	}
 
 	return nil
