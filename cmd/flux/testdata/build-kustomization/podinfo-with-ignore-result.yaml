@@ -19,5 +19,7 @@ metadata:
     kustomize.toolkit.fluxcd.io/namespace: {{ .fluxns }}
   name: secret_ignore
   namespace: default
+stringData:
+  port: "5432"
 type: Opaque
 ---

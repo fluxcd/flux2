@@ -745,7 +745,15 @@ func maskSopsData(res *resource.Resource) error {
 		res.SetDataMap(dataMap)
 
 		if len(stringDataMap) > 0 {
-			err = res.SetMapField(yaml.NewMapRNode(&stringDataMap), stringDataField)
+			// Untagged scalars would turn values such as "5432" or "true" into numbers or booleans.
+			stringData := yaml.NewMapRNode(nil)
+			for k, v := range stringDataMap {
+				err = stringData.PipeE(yaml.SetField(k, yaml.NewStringRNode(v)))
+				if err != nil {
+					return fmt.Errorf("failed to mask secret %s sops data: %w", res.GetName(), err)
+				}
+			}
+			err = res.SetMapField(stringData, stringDataField)
 			if err != nil {
 				return fmt.Errorf("failed to mask secret %s sops data: %w", res.GetName(), err)
 			}
