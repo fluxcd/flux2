@@ -9,7 +9,7 @@ Must be one of `provisional`, `implementable`, `implemented`, `deferred`, `rejec
 
 **Creation date:** 2026-02-01
 
-**Last update:** 2026-11-16
+**Last update:** 2026-12-21
 
 ## Summary
 
@@ -528,11 +528,17 @@ X509-SVID of the SPIFFE Broker and the trust bundle that comes along with
 it. These are acquired through the SPIFFE Workload API, as explained in the
 beginning of the section.
 
-We propose the following flag for the gRPC URL of the SPIFFE Broker Endpoint:
+We propose the following flag for the SPIFFE Broker Endpoint:
 
 ```sh
---spiffe-broker-endpoint=dns:///<svc name>.<namespace>.svc.cluster.local:443
+--spiffe-broker-endpoint=tcp://<svc name>.<namespace>.svc.cluster.local:443
 ```
+
+The value must be an RFC 3986 URI with either a `unix` or a `tcp` scheme,
+as specified by the SPIFFE standard. For example,
+`unix:///path/to/endpoint.sock` or `tcp://broker.example.com:8443`. If the
+flag is not set, the `SPIFFE_BROKER_SOCKET` environment variable is used, as
+mandated by the standard.
 
 And the following flag for authorizing the SPIFFE ID of the endpoint:
 
@@ -553,10 +559,12 @@ The flags introduced in this section are relevant only for the features
 defined through annotations across the Flux Custom Resources. They do not
 relate to inter-controller communication.
 
-Both flags are mandatory for the controller to be able to reconcile Flux
-Custom Resource objects that are configured to use SPIFFE. The controller
-will not be able to reconcile those objects if the flags are not set, and
-will yield error messages to that effect.
+The endpoint configuration (via the flag or the `SPIFFE_BROKER_SOCKET`
+environment variable) and the `--spiffe-broker-id` flag are mandatory for
+the controller to be able to reconcile Flux Custom Resource objects that
+are configured to use SPIFFE. The controller will not be able to reconcile
+those objects if they are not set, and will yield error messages to that
+effect.
 
 #### Inter-Controller Communication
 
@@ -1174,7 +1182,7 @@ controllers will only log a message pointing to the required RBAC.
 SPIFFE itself needs no feature gate: it is literally designed for workload
 identity, so there's no abuse. The gates are the go-spiffe environment
 variable configuring the Workload API UDS socket in the controller, and the
-controller flags configuring the Broker API TCP endpoint. If SPIFFE is to
+controller flags configuring the Broker API endpoint. If SPIFFE is to
 remain disabled, don't configure those settings in the controller.
 
 When using SPIFFE, multi-tenancy lockdown as a responsibility is shifted to SPIFFE.
@@ -1211,15 +1219,40 @@ into a Secret. The credential provider is selected through the
 
 ## Implementation History
 
+The SPIFFE Broker API & Endpoint are still experimental in all the upstreams:
+in the standard, in the go-spiffe library, and in SPIRE. As such, they are
+subject to breaking changes. Therefore, breaking changes in Flux may occur
+as well. SPIFFE will fully graduate in Flux only in a release subsequent
+to the graduation of the standard and of the go-spiffe library. This section
+tracks the breaking changes resulting from this experimental status, in
+addition to the features and changes introduced in each release.
+
 ### Flux 2.10
 
-Features in this release:
+Features:
 
-- Kubernetes ServiceAccount tokens for `generic` OCI registries
-- Inter-controller mTLS via SPIFFE Workload API
-- Object identity via SPIFFE Broker API
+- Kubernetes ServiceAccount tokens for `generic` OCI registries.
+- Inter-controller mTLS via SPIFFE Workload API.
+- Object identity via SPIFFE Broker API.
 
-Changes in this release:
+Changes:
 
-- Object identity is always enabled: the `ObjectLevelWorkloadIdentity` feature
-  gate is retired and the default RBAC for `serviceaccounts/token` is removed.
+- *Object-level workload identity* is renamed to *object identity*.
+- Object identity is now always enabled: the `ObjectLevelWorkloadIdentity`
+  feature gate is retired.
+
+Breaking changes:
+
+- The default RBAC for Flux controllers to create ServiceAccount tokens
+  cluster-wide is removed (https://github.com/fluxcd/flux2/pull/6139).
+  Users who want to use object identity powered by Kubernetes ServiceAccount
+  tokens must now add their own RBAC for the Flux controllers.
+
+### Flux 2.11
+
+Breaking changes:
+
+- The SPIFFE Broker Endpoint no longer supports the format
+  `dns:///<host>` introduced in Flux 2.10. The parsing is now
+  aligned with the standard SPIFFE Broker Endpoint format
+  (`tcp://<host>` or `unix://<path>`).
