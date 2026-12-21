@@ -265,6 +265,33 @@ func TestTriggerReceiverRun(t *testing.T) {
 		}
 	})
 
+	t.Run("does not follow redirects", func(t *testing.T) {
+		resetTriggerReceiverArgs(t)
+		var forwarded int32
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&forwarded, 1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer target.Close()
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+"/elsewhere", http.StatusTemporaryRedirect)
+		}))
+		defer srv.Close()
+
+		triggerReceiverArgs.url = srv.URL
+		triggerReceiverArgs.token = token
+		triggerReceiverArgs.receiverType = notificationv1.GenericHMACReceiver
+
+		err := triggerReceiverCmdRun(nil, []string{name})
+		if err == nil || !strings.Contains(err.Error(), "was redirected to") {
+			t.Fatalf("expected a redirect error, got: %v", err)
+		}
+		if got := atomic.LoadInt32(&forwarded); got != 0 {
+			t.Errorf("redirect target got %d requests, want 0", got)
+		}
+	})
+
 	t.Run("non-2xx response is an error", func(t *testing.T) {
 		resetTriggerReceiverArgs(t)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
