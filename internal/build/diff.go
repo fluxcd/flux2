@@ -329,30 +329,42 @@ func diff(liveFile, mergedFile string, output io.Writer) error {
 
 func diffSopsSecret(obj, liveObject, mergedObject *unstructured.Unstructured, change *ssa.ChangeSetEntry) {
 	// get both data and stringdata maps
-	data := obj.Object[dataField]
-
-	if m, ok := data.(map[string]any); ok && m != nil {
-		applySopsDiff(m, liveObject, mergedObject, change)
+	for _, field := range []string{dataField, stringDataField} {
+		if m, ok := obj.Object[field].(map[string]any); ok && m != nil {
+			applySopsDiff(m, liveObject, mergedObject, change)
+		}
 	}
 }
 
 func applySopsDiff(data map[string]any, liveObject, mergedObject *unstructured.Unstructured, change *ssa.ChangeSetEntry) {
 	for _, v := range data {
-		v, err := base64.StdEncoding.DecodeString(v.(string))
-		if err != nil {
-			fmt.Println(err)
+		if !isSopsMasked(v) {
+			continue
 		}
 
-		if bytes.Contains(v, []byte(mask)) {
-			if liveObject != nil && mergedObject != nil {
-				change.Action = ssa.UnchangedAction
-				liveKeys, mergedKeys := sopsComparableByKeys(liveObject), sopsComparableByKeys(mergedObject)
-				if cmp.Diff(liveKeys, mergedKeys) != "" {
-					change.Action = ssa.ConfiguredAction
-				}
+		if liveObject != nil && mergedObject != nil {
+			change.Action = ssa.UnchangedAction
+			liveKeys, mergedKeys := sopsComparableByKeys(liveObject), sopsComparableByKeys(mergedObject)
+			if cmp.Diff(liveKeys, mergedKeys) != "" {
+				change.Action = ssa.ConfiguredAction
 			}
 		}
 	}
+}
+
+// isSopsMasked reports whether a Secret value holds the mask set by
+// maskSopsData. Values under data are base64 encoded, values under
+// stringData are not.
+func isSopsMasked(value any) bool {
+	s, ok := value.(string)
+	if !ok {
+		return false
+	}
+	if strings.Contains(s, mask) {
+		return true
+	}
+	decoded, err := base64.StdEncoding.DecodeString(s)
+	return err == nil && bytes.Contains(decoded, []byte(mask))
 }
 
 func sopsComparableByKeys(object *unstructured.Unstructured) []string {
