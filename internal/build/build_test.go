@@ -142,6 +142,31 @@ metadata:
 type: kubernetes.io/dockerconfigjson
 `,
 		},
+		{
+			name: "secret with stringData that looks like other types",
+			yamlStr: `apiVersion: v1
+kind: Secret
+metadata:
+  name: my-secret
+stringData:
+  port: "5432"
+  tls: "true"
+  ratio: "1.50"
+  empty: ""
+  user: admin
+`,
+			expected: `apiVersion: v1
+kind: Secret
+metadata:
+  name: my-secret
+stringData:
+  empty: ""
+  port: "5432"
+  ratio: "1.50"
+  tls: "true"
+  user: admin
+`,
+		},
 	}
 
 	for _, tc := range testCases {
