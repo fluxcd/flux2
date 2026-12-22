@@ -19,14 +19,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 1.27.x
           cache-dependency-path: |
             **/go.sum
             **/go.mod
       - name: Setup Kubernetes
-        uses: helm/kind-action@1544676c07bb3570fcb70166beaa07c4528fd4aa # v1.15.1
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           version: v0.32.0
           cluster_name: kind
@@ -35,9 +35,9 @@ jobs:
           node_image: ghcr.io/fluxcd/kindest/node:v1.37.0-amd64
           kubectl_version: v1.37.0
       - name: Setup Kustomize
-        uses: fluxcd/pkg/actions/kustomize@fc29ca0375323410da6588eb84a304444943f898 # main
+        uses: fluxcd/pkg/actions/kustomize@3a999db026f7c9e0a9c91083bbc071cec61e415c # main
       - name: Setup yq
-        uses: fluxcd/pkg/actions/yq@fc29ca0375323410da6588eb84a304444943f898 # main
+        uses: fluxcd/pkg/actions/yq@3a999db026f7c9e0a9c91083bbc071cec61e415c # main
       - name: Build
         run: make build-dev
       - name: Set outputs
