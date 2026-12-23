@@ -20,6 +20,7 @@ limitations under the License.
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -118,5 +119,17 @@ func TestTrace(t *testing.T) {
 			}
 			cmd.runTestCmd(t)
 		})
+	}
+}
+
+func TestGetObjectDynamic_errorHasNoPlaceholderPrefix(t *testing.T) {
+	_, err := getObjectDynamic([]string{"pods/doesnotexist", "-n", "default"})
+
+	if err == nil {
+		t.Fatal("expected an error for a nonexistent object")
+	}
+
+	if strings.HasPrefix(err.Error(), "x:") {
+		t.Fatalf("error still carries the placeholder prefix: %q", err.Error())
 	}
 }

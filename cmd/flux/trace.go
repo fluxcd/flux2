@@ -197,7 +197,7 @@ func getObjectDynamic(args []string) ([]*unstructured.Unstructured, error) {
 
 	infos, err := r.Infos()
 	if err != nil {
-		return nil, fmt.Errorf("x: %v", err)
+		return nil, err
 	}
 	if len(infos) == 0 {
 		return nil, fmt.Errorf("failed to find object: %w", err)
