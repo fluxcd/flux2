@@ -693,6 +693,33 @@ func maskSopsData(res *resource.Resource) error {
 			return fmt.Errorf("failed to mask secret %s sops data: %w", res.GetName(), err)
 		}
 
+		// Rewriting the maps round-trips them through map[string]string, which
+		// coerces quoted stringData values ("5432" -> 5432, "" -> null). Only do
+		// that for sops secrets, which actually need masking (#6272).
+		isSopsSecret := bytes.Contains(asYaml, []byte("sops:"))
+
+		if !isSopsSecret {
+			for _, v := range stringDataMap {
+				if strings.Contains(v, "ENC[") {
+					isSopsSecret = true
+					break
+				}
+			}
+		}
+
+		if !isSopsSecret {
+			for _, v := range dataMap {
+				if decoded, err := base64.StdEncoding.DecodeString(v); err == nil && bytes.Contains(decoded, []byte("ENC[")) {
+					isSopsSecret = true
+					break
+				}
+			}
+		}
+
+		if !isSopsSecret {
+			return nil
+		}
+
 		// delete any sops data as we don't want to expose it
 		// assume that both data and stringdata are encrypted
 		if bytes.Contains(asYaml, []byte("sops:")) && bytes.Contains(asYaml, []byte("mac: ENC[")) {

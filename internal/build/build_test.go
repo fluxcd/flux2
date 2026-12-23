@@ -21,6 +21,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	ssautil "github.com/fluxcd/pkg/ssa/utils"
 	"testing"
 	"time"
 
@@ -1011,5 +1013,32 @@ func Test_Build_substituteStrategy(t *testing.T) {
 				t.Errorf("expected shape=%q, got %q", tt.wantShape, got)
 			}
 		})
+	}
+}
+
+func TestBuildPreservesQuotedStringData(t *testing.T) {
+	b, err := NewBuilder("test-ks", "testdata/stringdata-secret/resources",
+		WithDryRun(true),
+		WithNamespace("default"),
+		WithKustomizationFile("testdata/stringdata-secret/kustomization.yaml"),
+	)
+	if err != nil {
+		t.Fatalf("unable to create builder: %v", err)
+	}
+
+	objects, err := b.Build()
+	if err != nil {
+		t.Fatalf("build failed: %v", err)
+	}
+
+	out, err := ssautil.ObjectsToYAML(objects)
+	if err != nil {
+		t.Fatalf("yaml: %v", err)
+	}
+
+	for _, want := range []string{`port: "5432"`, `tls: "true"`, `empty: ""`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected output to contain %s, got:\n%s", want, out)
+		}
 	}
 }
