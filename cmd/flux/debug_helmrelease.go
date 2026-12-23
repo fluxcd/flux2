@@ -25,6 +25,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/cli-runtime/pkg/printers"
 	"sigs.k8s.io/yaml"
 
 	"github.com/fluxcd/flux2/v2/internal/utils"
@@ -101,7 +102,7 @@ func debugHelmReleaseCmdRun(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		rootCmd.Println("# Status documentation: https://fluxcd.io/flux/components/helm/helmreleases/#helmrelease-status")
-		rootCmd.Print(string(status))
+		rootCmd.Print(printers.EscapeTerminal(string(status)))
 		return nil
 	}
 
@@ -120,7 +121,7 @@ func debugHelmReleaseCmdRun(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
-		rootCmd.Print(string(values))
+		rootCmd.Print(printers.EscapeTerminal(string(values)))
 	}
 
 	if debugHelmReleaseArgs.showHistory {
@@ -134,7 +135,7 @@ func debugHelmReleaseCmdRun(cmd *cobra.Command, args []string) error {
 		}
 
 		rootCmd.Println("# History documentation: https://fluxcd.io/flux/components/helm/helmreleases/#history")
-		rootCmd.Print(string(history))
+		rootCmd.Print(printers.EscapeTerminal(string(history)))
 		return nil
 	}
 

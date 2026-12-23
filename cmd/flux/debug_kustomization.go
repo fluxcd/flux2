@@ -107,7 +107,7 @@ func debugKustomizationCmdRun(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		rootCmd.Println("# Status documentation: https://fluxcd.io/flux/components/kustomize/kustomizations/#kustomization-status")
-		rootCmd.Print(string(status))
+		rootCmd.Print(printers.EscapeTerminal(string(status)))
 		return nil
 	}
 
@@ -157,7 +157,7 @@ func debugKustomizationCmdRun(cmd *cobra.Command, args []string) error {
 		}
 
 		rootCmd.Println("# History documentation: https://fluxcd.io/flux/components/kustomize/kustomizations/#history")
-		rootCmd.Print(string(history))
+		rootCmd.Print(printers.EscapeTerminal(string(history)))
 		return nil
 	}
 
