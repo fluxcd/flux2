@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/cli-runtime/pkg/printers"
 	"sigs.k8s.io/yaml"
 
 	"github.com/fluxcd/flux2/v2/internal/utils"
@@ -106,7 +107,7 @@ func debugKustomizationCmdRun(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		rootCmd.Println("# Status documentation: https://fluxcd.io/flux/components/kustomize/kustomizations/#kustomization-status")
-		rootCmd.Print(string(status))
+		rootCmd.Print(printers.EscapeTerminal(string(status)))
 		return nil
 	}
 
@@ -141,7 +142,7 @@ func debugKustomizationCmdRun(cmd *cobra.Command, args []string) error {
 		sort.Strings(keys)
 
 		for _, k := range keys {
-			rootCmd.Println(k + "=" + finalVars[k])
+			rootCmd.Println(printers.EscapeTerminal(k + "=" + finalVars[k]))
 		}
 	}
 
@@ -156,7 +157,7 @@ func debugKustomizationCmdRun(cmd *cobra.Command, args []string) error {
 		}
 
 		rootCmd.Println("# History documentation: https://fluxcd.io/flux/components/kustomize/kustomizations/#history")
-		rootCmd.Print(string(history))
+		rootCmd.Print(printers.EscapeTerminal(string(history)))
 		return nil
 	}
 
