@@ -19,6 +19,7 @@ package plugin
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"fmt"
@@ -195,7 +196,7 @@ func writeReceipt(pluginDir, name string, receipt *plugintypes.Receipt) error {
 		return fmt.Errorf("failed to marshal receipt: %w", err)
 	}
 
-	return os.WriteFile(receiptPath(pluginDir, name), data, 0o644)
+	return writeFileAtomic(bytes.NewReader(data), receiptPath(pluginDir, name), 0o644)
 }
 
 // archiveFormat is the detected format of a downloaded plugin artifact.
@@ -363,17 +364,39 @@ func extractFromZip(archivePath, targetName, destPath string) error {
 	return fmt.Errorf("binary %q not found in archive", targetName)
 }
 
+// writeStreamToFile installs the plugin binary streamed from r at destPath.
 func writeStreamToFile(r io.Reader, destPath string) error {
-	out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	return writeFileAtomic(r, destPath, 0o755)
+}
+
+// writeFileAtomic streams r into a temporary file next to destPath and
+// renames it into place. Renaming replaces destPath itself, so a symlink at
+// destPath is replaced rather than followed, and a failed write leaves any
+// previous file untouched.
+func writeFileAtomic(r io.Reader, destPath string, mode os.FileMode) (err error) {
+	out, err := os.CreateTemp(filepath.Dir(destPath), ".flux-plugin-*")
 	if err != nil {
 		return fmt.Errorf("failed to create %s: %w", destPath, err)
 	}
-
-	if _, err := io.Copy(out, r); err != nil {
-		if closeErr := out.Close(); closeErr != nil {
-			return fmt.Errorf("failed to write plugin binary: %w (also failed to close file: %v)", err, closeErr)
+	tmpPath := out.Name()
+	defer func() {
+		if err != nil {
+			os.Remove(tmpPath)
 		}
-		return fmt.Errorf("failed to write plugin binary: %w", err)
+	}()
+
+	if _, err = io.Copy(out, r); err != nil {
+		out.Close()
+		return fmt.Errorf("failed to write %s: %w", destPath, err)
 	}
-	return out.Close()
+	if err = out.Close(); err != nil {
+		return fmt.Errorf("failed to write %s: %w", destPath, err)
+	}
+	if err = os.Chmod(tmpPath, mode); err != nil {
+		return fmt.Errorf("failed to set permissions on %s: %w", destPath, err)
+	}
+	if err = os.Rename(tmpPath, destPath); err != nil {
+		return fmt.Errorf("failed to install %s: %w", destPath, err)
+	}
+	return nil
 }

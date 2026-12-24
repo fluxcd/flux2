@@ -313,8 +313,8 @@ WEBHOOK_PATH=$(kubectl -n "${FLUX_NAMESPACE}" get receiver/spiffe-e2e -o jsonpat
 
 log "Calling the receiver through Envoy Gateway"
 for _ in $(seq 1 60); do
-    kubectl -n envoy-gateway-system get deployment \
-        -l gateway.envoyproxy.io/owning-gateway-name=receiver -o name 2>/dev/null | grep -q . && break
+    [[ -n "$(kubectl -n envoy-gateway-system get deployment \
+        -l gateway.envoyproxy.io/owning-gateway-name=receiver -o name 2>/dev/null)" ]] && break
     sleep 2
 done
 kubectl -n envoy-gateway-system rollout status deployment \
@@ -335,14 +335,18 @@ curl -fsS -X POST "http://127.0.0.1:8080${WEBHOOK_PATH}" \
     -H 'Content-Type: application/json' -d '{}' >/dev/null
 
 WEBHOOK_DIGEST="${WEBHOOK_PATH##*/}"
+# Read the logs into a variable before matching: piping kubectl into grep -q
+# fails under pipefail when grep exits on the match and kubectl gets SIGPIPE.
+receiver_handled() {
+    local logs
+    logs=$(kubectl -n "${FLUX_NAMESPACE}" logs deploy/notification-controller --since=5m 2>/dev/null) || return 1
+    grep -qF "handling request: ${WEBHOOK_DIGEST}" <<<"${logs}"
+}
 for _ in $(seq 1 30); do
-    kubectl -n "${FLUX_NAMESPACE}" logs deploy/notification-controller --since=5m 2>/dev/null \
-        | grep -q "handling request: ${WEBHOOK_DIGEST}" && break
+    receiver_handled && break
     sleep 1
 done
-kubectl -n "${FLUX_NAMESPACE}" logs deploy/notification-controller --since=5m 2>/dev/null \
-    | grep -q "handling request: ${WEBHOOK_DIGEST}" \
-    || fail "notification-controller did not handle the receiver request"
+receiver_handled || fail "notification-controller did not handle the receiver request"
 info "receiver call through Envoy Gateway succeeded"
 
 log "Fetching an artifact from podinfo over SPIFFE mTLS"
