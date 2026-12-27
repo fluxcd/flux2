@@ -78,7 +78,17 @@ func (sc *StatusChecker) Assess(identifiers ...object.ObjMetadata) error {
 	coll := collector.NewResourceStatusCollector(identifiers)
 	done := coll.ListenWithObserver(eventsChan, desiredStatusNotifierFunc(cancel, status.CurrentStatus))
 
-	<-done
+	// Drain the result channel so the collector goroutine has finished before
+	// the collector state is read and so a collector error is not discarded.
+	var listenErr error
+	for res := range done {
+		if res.Err != nil {
+			listenErr = res.Err
+		}
+	}
+	if listenErr == nil {
+		listenErr = coll.Error
+	}
 
 	// we use sorted identifiers to loop over the resource statuses because a Go's map is unordered.
 	// sorting identifiers by object's name makes sure that the logs look stable for every run
@@ -97,7 +107,10 @@ func (sc *StatusChecker) Assess(identifiers ...object.ObjMetadata) error {
 		}
 	}
 
-	if coll.Error != nil || ctx.Err() == context.DeadlineExceeded {
+	if listenErr != nil {
+		return fmt.Errorf("error assessing resources: %w", listenErr)
+	}
+	if ctx.Err() == context.DeadlineExceeded {
 		return fmt.Errorf("timed out waiting for all resources to be ready")
 	}
 	return nil
