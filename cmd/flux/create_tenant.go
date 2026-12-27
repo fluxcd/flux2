@@ -268,8 +268,12 @@ func upsertRoleBinding(ctx context.Context, kubeClient client.Client, roleBindin
 		return err
 	}
 
-	if !equality.Semantic.DeepDerivative(roleBinding.Subjects, existing.Subjects) ||
-		!equality.Semantic.DeepDerivative(roleBinding.RoleRef, existing.RoleRef) ||
+	// Subjects and roleRef decide who gets the cluster role, so they have to
+	// match exactly: DeepDerivative treats the declared subjects as a prefix
+	// of the live ones and would leave an appended subject in place. Labels
+	// stay derivative so that extra labels set on the binding are kept.
+	if !equality.Semantic.DeepEqual(roleBinding.Subjects, existing.Subjects) ||
+		!equality.Semantic.DeepEqual(roleBinding.RoleRef, existing.RoleRef) ||
 		!equality.Semantic.DeepDerivative(roleBinding.Labels, existing.Labels) {
 		if err := kubeClient.Delete(ctx, &existing); err != nil {
 			return err
