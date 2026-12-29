@@ -169,6 +169,12 @@ func reconcileSecret(ctx context.Context, kube client.Client, secret corev1.Secr
 		}
 		return err
 	}
+	// stringData is merged into the existing data by the API server, so the
+	// data of the live secret has to be dropped for the stored keys to match
+	// the generated ones. Keeping it leaves the credentials of a previously
+	// configured authentication method behind, and the controllers read some
+	// of those, such as bearerToken, in preference to the ones written here.
+	existing.Data = nil
 	existing.StringData = secret.StringData
 	return kube.Update(ctx, &existing)
 }
