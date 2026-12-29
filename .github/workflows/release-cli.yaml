@@ -1,0 +1,153 @@
+name: release-flux-cli
+
+on:
+  workflow_call:
+    secrets:
+      DOCKER_FLUXCD_PASSWORD:
+        required: false
+      BOT_GITHUB_TOKEN:
+        required: false
+      AUR_BOT_SSH_PRIVATE_KEY:
+        required: false
+
+jobs:
+  build:
+    outputs:
+      docker_digest: ${{ steps.subjects.outputs.docker_digest }}
+      ghcr_digest: ${{ steps.subjects.outputs.ghcr_digest }}
+    runs-on:
+      group: "Default Larger Runners"
+      labels: ubuntu-latest-16-cores
+    permissions:
+      contents: write # needed to write releases
+      id-token: write # needed for keyless signing
+      packages: write # needed for ghcr access
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Unshallow
+        run: git fetch --prune --unshallow
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: 1.27.x
+          cache: false
+      - name: Setup QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Setup Docker Buildx
+        id: buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Setup Syft
+        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+      - name: Setup Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Setup Kustomize
+        uses: fluxcd/pkg/actions/kustomize@fc29ca0375323410da6588eb84a304444943f898 # main
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: fluxcdbot
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Login to Docker Hub
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          username: fluxcdbot
+          password: ${{ secrets.DOCKER_FLUXCD_PASSWORD }}
+      - name: Generate manifests
+        run: |
+          make cmd/flux/.manifests.done
+          ./manifests/scripts/bundle.sh "" ./output manifests.tar.gz
+          kustomize build ./manifests/install > ./output/install.yaml
+      - name: Build CRDs
+        run: |
+          kustomize build manifests/crds > all-crds.yaml
+      - name: Generate OpenAPI JSON schemas from CRDs
+        uses: fluxcd/pkg/actions/crdjsonschema@fc29ca0375323410da6588eb84a304444943f898 # main
+        with:
+          crd: all-crds.yaml
+          output: schemas
+      - name: Archive the OpenAPI JSON schemas
+        run: |
+          tar -czvf ./output/crd-schemas.tar.gz -C schemas .
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: "~> v2"
+          args: release --skip=validate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
+          AUR_BOT_SSH_PRIVATE_KEY: ${{ secrets.AUR_BOT_SSH_PRIVATE_KEY }}
+      - name: Prepare release subjects
+        id: subjects
+        run: |
+          set -euo pipefail
+
+          for registry in docker.io ghcr.io; do
+            image="${registry}/fluxcd/flux-cli:${GITHUB_REF_NAME}"
+            digest=$(docker buildx imagetools inspect "$image" --format '{{json .}}' |
+              jq -er '.manifest.digest | select(test("^sha256:[0-9a-f]{64}$"))')
+            case "$registry" in
+              docker.io) echo "docker_digest=$digest" >> "$GITHUB_OUTPUT" ;;
+              ghcr.io) echo "ghcr_digest=$digest" >> "$GITHUB_OUTPUT" ;;
+            esac
+          done
+
+  attest:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # upload provenance to the release
+      id-token: write # request the attestation signing certificate
+      packages: write # push image attestations to GHCR
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Download release checksums
+        id: checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          checksum_file="flux_${GITHUB_REF_NAME#v}_checksums.txt"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern "$checksum_file"
+          test -s "$checksum_file"
+          echo "file=$checksum_file" >> "$GITHUB_OUTPUT"
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: fluxcdbot
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Login to Docker Hub
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          username: fluxcdbot
+          password: ${{ secrets.DOCKER_FLUXCD_PASSWORD }}
+      - name: Attest release files
+        id: file-attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-checksums: ${{ steps.checksums.outputs.file }}
+      - name: Upload provenance to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUNDLE_PATH: ${{ steps.file-attestation.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE_PATH" provenance.intoto.jsonl
+          gh release upload "$GITHUB_REF_NAME" provenance.intoto.jsonl --clobber
+      - name: Attest Docker Hub image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-name: docker.io/fluxcd/flux-cli
+          subject-digest: ${{ needs.build.outputs.docker_digest }}
+          subject-version: ${{ github.ref_name }}
+          push-to-registry: true
+      - name: Attest GHCR image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-name: ghcr.io/fluxcd/flux-cli
+          subject-digest: ${{ needs.build.outputs.ghcr_digest }}
+          subject-version: ${{ github.ref_name }}
+          push-to-registry: true
