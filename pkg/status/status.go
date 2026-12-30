@@ -46,6 +46,9 @@ type StatusChecker struct {
 }
 
 func NewStatusCheckerWithClient(c client.Client, pollInterval time.Duration, timeout time.Duration, log log.Logger) (*StatusChecker, error) {
+	if pollInterval <= 0 {
+		return nil, fmt.Errorf("poll interval must be greater than 0, got %s", pollInterval)
+	}
 	return &StatusChecker{
 		pollInterval: pollInterval,
 		timeout:      timeout,
