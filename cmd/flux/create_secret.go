@@ -56,6 +56,12 @@ func upsertSecret(ctx context.Context, kubeClient client.Client, secret corev1.S
 		return err
 	}
 
+	// stringData is merged into the existing data by the API server, so the
+	// data of the live secret has to be dropped for the stored keys to match
+	// the generated ones. Keeping it leaves the credentials of a previously
+	// configured authentication method behind, and the controllers read some
+	// of those, such as bearerToken, in preference to the ones written here.
+	existing.Data = nil
 	existing.StringData = secret.StringData
 	if secret.Annotations != nil {
 		if existing.Annotations == nil {
